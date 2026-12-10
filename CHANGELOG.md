@@ -6,6 +6,13 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-10
+
+### Fixed
+- **Switcher closes at once, also for minimized windows:** 1.4.0 still kept the switcher on screen
+  now and then while a minimized window came back from the Dock, or let it flash once more
+  afterwards. It now disappears without fading out, and bringing up the window no longer holds it.
+
 ## [1.4.0] - 2026-12-10
 
 ### Changed
@@ -195,7 +202,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 First version (unsigned, withdrawn).
 
-[Unreleased]: https://github.com/brokoskokoli/altswitch/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/brokoskokoli/altswitch/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/brokoskokoli/altswitch/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/brokoskokoli/altswitch/compare/v1.3.3...v1.4.0
 [1.3.3]: https://github.com/brokoskokoli/altswitch/compare/v1.3.2...v1.3.3
 [1.3.2]: https://github.com/brokoskokoli/altswitch/compare/v1.3.1...v1.3.2
