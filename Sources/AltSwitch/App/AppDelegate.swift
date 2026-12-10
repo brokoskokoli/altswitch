@@ -188,6 +188,6 @@ public class AppDelegate: NSObject, NSApplicationDelegate, HotkeyManagerDelegate
     }
 
     private func handleWindowSelection(_ item: WindowItem) {
-        PerfLog.measure("press activate") { WindowManager.shared.activateWindow(item) }
+        WindowManager.shared.activateWindow(item)
     }
 }

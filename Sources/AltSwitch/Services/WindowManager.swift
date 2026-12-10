@@ -152,6 +152,9 @@ public class WindowManager {
     /// they show the image from before they were minimized. Accessed only on cacheQueue.
     private var thumbnailCache: [CGWindowID: CGImage] = [:]
     private let cacheQueue = DispatchQueue(label: "AltSwitch.thumbnailCache", qos: .utility)
+    /// Raising a window waits for its app (restoring a minimized one ~0.6 s); on the main thread
+    /// that kept the switcher on screen until the window was up
+    private let activationQueue = DispatchQueue(label: "AltSwitch.activation", qos: .userInteractive)
     private let maxCachedThumbnailWidth = 520
     private var lastBackgroundRefresh = Date.distantPast
     /// The app in front before the last app switch. Main thread only.
@@ -694,6 +697,12 @@ public class WindowManager {
     /// Brings the specified window to the front and activates its application. Works for minimized
     /// windows, windows of hidden apps and windows on other Spaces or in native full screen.
     public func activateWindow(_ item: WindowItem) {
+        activationQueue.async { [self] in
+            PerfLog.measure("press activate") { activate(item) }
+        }
+    }
+
+    private func activate(_ item: WindowItem) {
         guard let app = item.runningApp ?? NSRunningApplication(processIdentifier: item.pid) else {
             return
         }
@@ -784,7 +793,7 @@ public class WindowManager {
             // Raise once more when the Space switch is done and the window is reachable
             let pid = item.pid
             let windowID = item.id
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            activationQueue.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                 guard let self = self else { return }
                 let appElement = AXUIElementCreateApplication(pid)
                 AXUIElementSetMessagingTimeout(appElement, 0.25)
@@ -850,7 +859,9 @@ public class WindowManager {
             AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
         }
         AXUIElementPerformAction(window, kAXRaiseAction as CFString)
-        WindowOrderTracker.shared.noteFocused(window: window)
+        DispatchQueue.main.async {
+            WindowOrderTracker.shared.noteFocused(window: window)
+        }
         AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
     }
 }
