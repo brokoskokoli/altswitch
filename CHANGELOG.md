@@ -6,6 +6,13 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-10
+
+### Changed
+- **Switcher closes at once:** when you release the shortcut, the switcher disappears right away
+  and the chosen window comes up after it. Before, it stayed on screen until the switch was done,
+  which was noticeable with minimized windows and windows on other Spaces.
+
 ## [1.3.3] - 2026-11-27
 
 ### Fixed
@@ -188,7 +195,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 First version (unsigned, withdrawn).
 
-[Unreleased]: https://github.com/brokoskokoli/altswitch/compare/v1.3.3...HEAD
+[Unreleased]: https://github.com/brokoskokoli/altswitch/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/brokoskokoli/altswitch/compare/v1.3.3...v1.4.0
 [1.3.3]: https://github.com/brokoskokoli/altswitch/compare/v1.3.2...v1.3.3
 [1.3.2]: https://github.com/brokoskokoli/altswitch/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/brokoskokoli/altswitch/compare/v1.3.0...v1.3.1
