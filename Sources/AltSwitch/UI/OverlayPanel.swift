@@ -36,7 +36,10 @@ public class OverlayPanel: NSPanel {
 
         viewModel.onSelectWindow = { [weak self] item in
             self?.hide()
-            self?.onWindowChosen?(item)
+            // The window server takes the panel away only when this run loop pass commits; raising
+            // the window first (synchronous Accessibility calls) would keep the switcher on screen
+            // until the switch is done
+            Self.afterFrameCommitted { self?.onWindowChosen?(item) }
         }
 
         viewModel.onCancel = { [weak self] in
@@ -285,6 +288,16 @@ public class OverlayPanel: NSPanel {
         stopFrameTimer()
         self.orderOut(nil)
         onDismissed?()
+    }
+
+    /// Runs `block` once the current run loop pass is done, after Core Animation and AppKit have
+    /// committed it to the window server (Core Animation commits in a beforeWaiting observer of
+    /// order 2000000).
+    private static func afterFrameCommitted(_ block: @escaping () -> Void) {
+        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, false, Int.max) { _, _ in
+            block()
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
     }
 
     public func cycleNext() {
