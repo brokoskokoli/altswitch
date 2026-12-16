@@ -6,6 +6,23 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- **A busy app no longer holds up AltSwitch:** other apps are only asked in the background now, for
+  the window list, for the focused window and when closing a window from the switcher.
+
+### Fixed
+- **Window order:** a window of an app that was too busy to answer (e.g. Excel with a large
+  workbook) could stay at the end of the list although you had just used it. AltSwitch now keeps
+  asking and puts the window where it belongs.
+- **Window order:** an app that opened or closed a window in the background moved to the front of
+  the list. Only the app you are working in counts now.
+- **Window order:** an app raising all its windows at once could move all of them to the front.
+  Now only the window that ends up with the focus counts.
+
+### Added
+- Optional log of what changes the window order, to look into a wrong order (off by default, app
+  names but no window titles; see `FocusLog.swift`).
+
 ## [1.4.1] - 2026-12-10
 
 ### Fixed

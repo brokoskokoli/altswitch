@@ -17,7 +17,7 @@ public struct WindowGroup: Identifiable {
     public var indices: Range<Int> { startIndex..<(startIndex + windows.count) }
 
     /// Groups windows by app. `recentWindows` must be in most-recently-used order (as returned by
-    /// WindowManager.getOpenWindows): keeping the order of first appearance then sorts the groups by
+    /// WindowManager.loadOpenWindows): keeping the order of first appearance then sorts the groups by
     /// the last time any of their windows had focus, and the windows inside each group by last
     /// focus. The current window (`recentWindows[0]`) is the first window of the first group.
     public static func grouped(_ recentWindows: [WindowItem]) -> [WindowGroup] {

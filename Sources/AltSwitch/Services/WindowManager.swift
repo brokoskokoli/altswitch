@@ -155,6 +155,8 @@ public class WindowManager {
     /// Raising a window waits for its app (restoring a minimized one ~0.6 s); on the main thread
     /// that kept the switcher on screen until the window was up
     private let activationQueue = DispatchQueue(label: "AltSwitch.activation", qos: .userInteractive)
+    /// Reading the window list waits for every app; a busy one must not hold up the main thread
+    private let listQueue = DispatchQueue(label: "AltSwitch.windowList", qos: .userInteractive)
     private let maxCachedThumbnailWidth = 520
     private var lastBackgroundRefresh = Date.distantPast
     /// The app in front before the last app switch. Main thread only.
@@ -163,7 +165,7 @@ public class WindowManager {
     /// Regular apps as read by prepareForPress, for the next press only. Main thread only.
     private var preparedRegularApps: (apps: [NSRunningApplication], time: CFTimeInterval)?
     /// App icons by process. Loading an icon takes ~0.1–2 ms and the overlay needs one per window
-    /// on every press. Main thread only.
+    /// on every press. Accessed only on listQueue.
     private var iconCache: [pid_t: NSImage] = [:]
     /// PIDs of the regular apps from the last window list, so the background capture after every
     /// app switch does not ask LaunchServices about all processes again (~20 ms). Main thread only.
@@ -199,8 +201,8 @@ public class WindowManager {
             object: nil,
             queue: .main
         ) { [weak self] note in
-            if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
-                self?.iconCache[app.processIdentifier] = nil
+            if let self = self, let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+                self.listQueue.async { self.iconCache[app.processIdentifier] = nil }
             }
         }
     }
@@ -244,16 +246,11 @@ public class WindowManager {
         }
     }
 
-    /// The regular apps from prepareForPress if they are at most a second old, else read now.
-    private func takeRegularApps() -> [NSRunningApplication] {
+    /// The regular apps from prepareForPress if they are at most a second old, else nil.
+    private func takePreparedApps() -> [NSRunningApplication]? {
         defer { preparedRegularApps = nil }
-        if let prepared = preparedRegularApps, CACurrentMediaTime() - prepared.time < 1.0 {
-            return prepared.apps
-        }
-        let currentPID = NSRunningApplication.current.processIdentifier
-        return NSWorkspace.shared.runningApplications.filter {
-            $0.activationPolicy == .regular && $0.processIdentifier != currentPID
-        }
+        guard let prepared = preparedRegularApps, CACurrentMediaTime() - prepared.time < 1.0 else { return nil }
+        return prepared.apps
     }
 
     private func icon(of app: NSRunningApplication) -> NSImage? {
@@ -282,17 +279,39 @@ public class WindowManager {
 
     /// All real windows of regular apps, like Alt-Tab on Windows: on-screen ones, minimized ones,
     /// those on other Spaces or in native full screen, and those of hidden apps. Ordered by last use.
-    public func getOpenWindows() -> [WindowItem] {
+    /// Called on the main thread, as is `completion`; the apps are asked in the background.
+    public func loadOpenWindows(completion: @escaping ([WindowItem]) -> Void) {
+        let tracker = WindowOrderTracker.shared
+        let press = tracker.notePress()
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let focused = tracker.focusedWindows
+        let prepared = takePreparedApps()
+        let running = NSWorkspace.shared.runningApplications
+        let currentPID = NSRunningApplication.current.processIdentifier
+        listQueue.async { [self] in
+            let regularApps = prepared ?? running.filter {
+                $0.activationPolicy == .regular && $0.processIdentifier != currentPID
+            }
+            let (windows, answer) = readWindows(of: regularApps, front: front, focused: focused)
+            DispatchQueue.main.async { [self] in
+                lastRegularPIDs = (Set(regularApps.map(\.processIdentifier)), CACurrentMediaTime())
+                lastListSize = (windows.count, Set(windows.map(\.pid)).count)
+                tracker.observeRunningApps(regularApps)
+                // Screen stacking order groups windows by app (activating an app raises all its
+                // windows): order by when each window last had focus instead
+                completion(tracker.sorted(windows, front: front, answer: answer, event: press))
+            }
+        }
+    }
+
+    /// The windows in stacking order, and which one the app in front says has focus. On listQueue.
+    private func readWindows(of regularApps: [NSRunningApplication], front: pid_t?, focused: Set<CGWindowID>) -> ([WindowItem], FocusAnswer) {
         // One list of every window: on-screen only would leave out other Spaces, full screen and
         // hidden apps, so an app could vanish from the switcher entirely
         guard let infoList = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-            return []
+            return ([], .noAnswer)
         }
 
-        let regularApps = takeRegularApps()
-        lastRegularPIDs = (Set(regularApps.map(\.processIdentifier)), CACurrentMediaTime())
-        let tracker = WindowOrderTracker.shared
-        tracker.refresh(regularApps: regularApps)
         var appByPID: [pid_t: NSRunningApplication] = [:]
         for app in regularApps {
             appByPID[app.processIdentifier] = app
@@ -302,9 +321,15 @@ public class WindowManager {
         // All apps at once: each call waits for the app to answer, so one app after the other the
         // waits add up (~10–40 ms here), and one app running into the timeout would delay the rest.
         var fetched = [AXWindowList?](repeating: nil, count: regularApps.count)
+        // Written by one of the iterations only, read after all of them
+        var frontAnswer = FocusAnswer.noWindow
         fetched.withUnsafeMutableBufferPointer { slots in
-            DispatchQueue.concurrentPerform(iterations: regularApps.count) { index in
-                slots[index] = axWindowInfos(of: regularApps[index].processIdentifier)
+            DispatchQueue.concurrentPerform(iterations: regularApps.count + 1) { index in
+                if index < regularApps.count {
+                    slots[index] = axWindowInfos(of: regularApps[index].processIdentifier)
+                } else if let front = front, front != NSRunningApplication.current.processIdentifier {
+                    frontAnswer = WindowOrderTracker.askFocusedWindow(of: front)
+                }
             }
         }
         var axWindowsByPID: [pid_t: [AXWindowInfo]] = [:]
@@ -371,7 +396,7 @@ public class WindowManager {
                 ax: ax.map { WindowFilter.AXFacts(isStandard: $0.isStandard, isMinimized: $0.isMinimized) },
                 appIsHidden: app.isHidden,
                 appListComplete: completeAXPIDs.contains(pid),
-                wasFocused: tracker.wasFocused(wid),
+                wasFocused: focused.contains(wid),
                 isOnOtherSpace: { isOnOtherSpace(wid) },
                 isOnAnySpace: { !(SkyLight.spaces(of: wid) ?? []).isEmpty }
             )
@@ -456,10 +481,7 @@ public class WindowManager {
             let hidden = WindowFilter.hiddenSheets(listed: Set(all.map(\.id)), sheetParents: sheetParents)
             all.removeAll { hidden.contains($0.id) }
         }
-        lastListSize = (all.count, Set(all.map(\.pid)).count)
-        // Screen stacking order groups windows by app (activating an app raises all its windows):
-        // order by when each window last had focus instead
-        return tracker.sortedByRecentUse(all)
+        return (all, frontAnswer)
     }
 
     /// The app's windows with the attributes needed to sort out junk, one Accessibility round trip
@@ -697,8 +719,12 @@ public class WindowManager {
     /// Brings the specified window to the front and activates its application. Works for minimized
     /// windows, windows of hidden apps and windows on other Spaces or in native full screen.
     public func activateWindow(_ item: WindowItem) {
+        WindowOrderTracker.shared.choose(item)
         activationQueue.async { [self] in
             PerfLog.measure("press activate") { activate(item) }
+            DispatchQueue.main.async {
+                WindowOrderTracker.shared.choiceRaised(item)
+            }
         }
     }
 
@@ -817,8 +843,16 @@ public class WindowManager {
     }
 
     /// Presses the window's close button, as a click on it would: the app may still ask whether to
-    /// save. Returns false if the window or its close button cannot be reached (e.g. on another Space).
-    public func closeWindow(_ item: WindowItem) -> Bool {
+    /// save. Reports false if the window or its close button cannot be reached (e.g. on another
+    /// Space). `completion` runs on the main thread, the app is asked in the background.
+    public func closeWindow(_ item: WindowItem, completion: @escaping (Bool) -> Void) {
+        activationQueue.async { [self] in
+            let closed = pressCloseButton(of: item)
+            DispatchQueue.main.async { completion(closed) }
+        }
+    }
+
+    private func pressCloseButton(of item: WindowItem) -> Bool {
         let appElement = AXUIElementCreateApplication(item.pid)
         AXUIElementSetMessagingTimeout(appElement, 0.25)
         var windowListValue: AnyObject?
@@ -859,9 +893,6 @@ public class WindowManager {
             AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
         }
         AXUIElementPerformAction(window, kAXRaiseAction as CFString)
-        DispatchQueue.main.async {
-            WindowOrderTracker.shared.noteFocused(window: window)
-        }
         AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
     }
 }

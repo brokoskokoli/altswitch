@@ -3,7 +3,7 @@
 import CoreGraphics
 
 /// Whether an entry of the window server's list is a real window for the switcher, and how it is
-/// shown. Pure, so the rules can be tested; WindowManager.getOpenWindows feeds it.
+/// shown. Pure, so the rules can be tested; WindowManager.loadOpenWindows feeds it.
 enum WindowFilter {
     enum Decision: Equatable {
         case skip

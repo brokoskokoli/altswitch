@@ -9,6 +9,10 @@ public class AppDelegate: NSObject, NSApplicationDelegate, HotkeyManagerDelegate
     private var noNapActivity: NSObjectProtocol?
     /// The switcher opening the overlay shows (see HotkeyManager.endSession)
     private var presentedSession: UInt64 = 0
+    /// The window list is being read in the background. Keys pressed meanwhile (also the release
+    /// of the shortcut) wait in `waitingInput` until the switcher is there. Main thread only.
+    private var isLoadingWindows = false
+    private var waitingInput: [() -> Void] = []
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         let launchStart = PerfLog.now()
@@ -79,7 +83,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate, HotkeyManagerDelegate
         PerfLog.measure("launch order tracker") { WindowOrderTracker.shared.start() }
 
         // Pay the SwiftUI first-render cost now instead of on the first shortcut press
-        PerfLog.measure("launch prewarm overlay") { panel.prewarm() }
+        panel.prewarm()
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
@@ -112,10 +116,32 @@ public class AppDelegate: NSObject, NSApplicationDelegate, HotkeyManagerDelegate
     // MARK: - HotkeyManagerDelegate
 
     public func hotkeyTriggered(forward: Bool, session: UInt64) {
+        whenLoaded { [self] in
+            isLoadingWindows = true
+            let pressStart = PerfLog.now()
+            WindowManager.shared.loadOpenWindows { [self] windows in
+                PerfLog.log("press window list", since: pressStart)
+                isLoadingWindows = false
+                present(windows, forward: forward, session: session, pressStart: pressStart)
+                // One of them may open the switcher again: the rest then waits for that
+                while !isLoadingWindows, !waitingInput.isEmpty {
+                    waitingInput.removeFirst()()
+                }
+            }
+        }
+    }
+
+    private func whenLoaded(_ input: @escaping () -> Void) {
+        if isLoadingWindows {
+            waitingInput.append(input)
+        } else {
+            input()
+        }
+    }
+
+    private func present(_ openWindows: [WindowItem], forward: Bool, session: UInt64, pressStart: CFTimeInterval) {
         // The grouped list shows titles only: no previews to look up or capture
-        let pressStart = PerfLog.now()
         let showsCards = AppSettings.shared.switcherLayout.showsCards
-        let openWindows = PerfLog.measure("press window list") { WindowManager.shared.getOpenWindows() }
         let windows = showsCards ? WindowManager.shared.cachedThumbnails(for: openWindows) : openWindows
         guard !windows.isEmpty else {
             HotkeyManager.shared.endSession(session)
@@ -148,6 +174,10 @@ public class AppDelegate: NSObject, NSApplicationDelegate, HotkeyManagerDelegate
     }
 
     public func hotkeyToggleLayout() {
+        whenLoaded { [self] in toggleLayout() }
+    }
+
+    private func toggleLayout() {
         guard let panel = overlayPanel, panel.isVisible else { return }
         panel.toggleLayout()
 
@@ -165,26 +195,30 @@ public class AppDelegate: NSObject, NSApplicationDelegate, HotkeyManagerDelegate
     }
 
     public func hotkeyCycle(forward: Bool) {
-        if forward {
-            overlayPanel?.cycleNext()
-        } else {
-            overlayPanel?.cyclePrevious()
+        whenLoaded { [self] in
+            if forward {
+                overlayPanel?.cycleNext()
+            } else {
+                overlayPanel?.cyclePrevious()
+            }
         }
     }
 
     public func hotkeyNavigate(direction: NavigationDirection) {
-        overlayPanel?.navigate(direction: direction)
+        whenLoaded { [self] in overlayPanel?.navigate(direction: direction) }
     }
 
     public func hotkeyConfirmed() {
         // Nothing shown (no windows): there is nothing to confirm, and the panel's last selection
         // is from an earlier opening
-        guard let panel = overlayPanel, panel.isVisible else { return }
-        panel.confirmSelection()
+        whenLoaded { [self] in
+            guard let panel = overlayPanel, panel.isVisible else { return }
+            panel.confirmSelection()
+        }
     }
 
     public func hotkeyCancelled() {
-        overlayPanel?.cancel()
+        whenLoaded { [self] in overlayPanel?.cancel() }
     }
 
     private func handleWindowSelection(_ item: WindowItem) {

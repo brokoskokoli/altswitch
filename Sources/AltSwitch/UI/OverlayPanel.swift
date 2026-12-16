@@ -155,11 +155,13 @@ public class OverlayPanel: NSPanel {
     /// Closes `item` through its close button and takes the card away once the window is gone. If
     /// the app asks first (unsaved changes), the card stays until the window really closes.
     private func close(_ item: WindowItem) {
-        guard WindowManager.shared.closeWindow(item) else {
-            NSSound.beep()
-            return
+        WindowManager.shared.closeWindow(item) { [weak self] closed in
+            guard closed else {
+                NSSound.beep()
+                return
+            }
+            self?.removeWhenClosed(item.id, checksLeft: 8)
         }
-        removeWhenClosed(item.id, checksLeft: 8)
     }
 
     private func removeWhenClosed(_ id: CGWindowID, checksLeft: Int) {
@@ -265,7 +267,14 @@ public class OverlayPanel: NSPanel {
     /// Renders the overlay once, invisible and off screen: the first real shortcut press then skips
     /// SwiftUI's cold start (~200 ms).
     public func prewarm() {
-        viewModel.present(recentWindows: WindowManager.shared.getOpenWindows(), initialIndex: 0, layout: AppSettings.shared.switcherLayout)
+        WindowManager.shared.loadOpenWindows { [weak self] windows in
+            guard let self = self, !self.isVisible else { return }
+            PerfLog.measure("launch prewarm overlay") { self.prewarm(with: windows) }
+        }
+    }
+
+    private func prewarm(with windows: [WindowItem]) {
+        viewModel.present(recentWindows: windows, initialIndex: 0, layout: AppSettings.shared.switcherLayout)
         alphaValue = 0
         // At the size the first press will use: the grid only builds the cards it has room for
         if let screen = NSScreen.main ?? NSScreen.screens.first {
